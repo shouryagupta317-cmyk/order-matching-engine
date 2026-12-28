@@ -126,3 +126,23 @@ bool OrderBook::cancel_order(uint64_t order_id){
     order_info.erase(order_id);
     return true;
 }
+
+std::optional<std::vector<Trade>> OrderBook::modify_order(uint64_t order_id, int64_t new_price, uint64_t new_quantity, uint64_t timestamp){
+    if (!order_info.count(order_id) || new_price <= 0){
+        return std::nullopt;
+    }
+    if (new_quantity == 0){
+        cancel_order(order_id);
+        return std::vector<Trade>{};
+    }
+    auto it = order_info[order_id].it;
+    if (new_price != it->price || new_quantity > it->quantity){
+        Order new_order = {order_id, timestamp, it->symbol, it->side, new_price, new_quantity, it->orderType};
+        cancel_order(order_id);
+        return add_order(new_order);
+    }
+    else{
+        it->quantity = new_quantity;
+        return {};
+    }
+}
