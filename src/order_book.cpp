@@ -143,6 +143,6 @@ std::optional<std::vector<Trade>> OrderBook::modify_order(uint64_t order_id, int
     }
     else{
         it->quantity = new_quantity;
-        return {};
+        return std::vector<Trade>{};
     }
 }
