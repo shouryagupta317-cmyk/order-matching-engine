@@ -9,6 +9,10 @@ enum class Side{
     Buy, Sell
 };
 
+enum class OrderType{
+    Limit, Market, IOC, FOK
+};
+
 struct Order{
     uint64_t id;
     uint64_t timestamp;
@@ -16,6 +20,7 @@ struct Order{
     Side side;
     int64_t price;
     uint64_t quantity;
+    OrderType orderType;
 };
 
 struct Trade{

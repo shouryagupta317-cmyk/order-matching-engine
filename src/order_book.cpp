@@ -20,11 +20,29 @@ std::optional<int64_t> OrderBook::spread() const {
 }
 
 std::vector<Trade> OrderBook::add_order(Order& order){
-    if (order.price <= 0 || order.quantity == 0 || order_info.count(order.id)) return {};
+    if (order.price < 0 || (order.orderType != OrderType::Market && order.price == 0) || order.quantity == 0 ||
+        order_info.count(order.id)) return {};
     // std::map<int64_t, std::list<Order>>& opposite = (order.side == Side::Buy ? asks : bids);
     std::vector<Trade> trades; 
     if (order.side == Side::Buy){
-        while (order.quantity > 0 && best_ask().has_value() && *best_ask() <= order.price){
+        bool isAvailable_FOK = false;
+        bool isFOK = false;
+        if (order.orderType == OrderType::FOK){
+            isFOK = true;
+            uint64_t available{0};
+            for (auto it = asks.begin(); it != asks.end(); it = next(it, 1)){
+                if (it->first > order.price || available >= order.quantity) break;
+                for (Order ord : it->second){
+                    available += ord.quantity;
+                }
+            }
+            if (available >= order.quantity) isAvailable_FOK = true;
+        }
+        while (order.quantity > 0 && best_ask().has_value()){
+            if (isFOK && !isAvailable_FOK) break;
+            if (order.orderType == OrderType::Limit || order.orderType == OrderType::IOC){
+                if (*best_ask() > order.price) break;
+            }
             Order& seller = (asks.begin()->second).front();
             uint64_t trade_quantity = std::min(order.quantity, seller.quantity);
             order.quantity -= trade_quantity;
@@ -38,14 +56,33 @@ std::vector<Trade> OrderBook::add_order(Order& order){
                 }
             }
         }
-        if (order.quantity > 0){
-            bids[order.price].push_back(order);
-            auto it = prev(bids[order.price].end());
-            order_info[order.id] = {order.side, order.price, it};
+        if (order.orderType == OrderType::Limit){
+            if (order.quantity > 0){
+                bids[order.price].push_back(order);
+                auto it = prev(bids[order.price].end());
+                order_info[order.id] = {order.side, order.price, it};
+            }
         }
     }
     else{
-        while (order.quantity > 0 && best_bid().has_value() && *best_bid() >= order.price){
+        bool isAvailable_FOK = false;
+        bool isFOK = false;
+        if (order.orderType == OrderType::FOK){
+            isFOK = true;
+            uint64_t available{0};
+            for (auto it = bids.begin(); it != bids.end(); it = next(it, 1)){
+                if (it->first < order.price || available >= order.quantity) break;
+                for (Order ord : it->second){
+                    available += ord.quantity;
+                }
+            }
+            if (available >= order.quantity) isAvailable_FOK = true;
+        }
+        while (order.quantity > 0 && best_bid().has_value()){
+            if (isFOK && !isAvailable_FOK) break;
+            if (order.orderType == OrderType::Limit || order.orderType == OrderType::IOC){
+                if (*best_bid() < order.price) break;
+            }
             Order& buyer = (bids.begin()->second).front();
             uint64_t trade_quantity = std::min(order.quantity, buyer.quantity);
             order.quantity -= trade_quantity;
@@ -59,10 +96,12 @@ std::vector<Trade> OrderBook::add_order(Order& order){
                 }
             }
         }
-        if (order.quantity > 0){
-            asks[order.price].push_back(order);
-            auto it = prev(asks[order.price].end());
-            order_info[order.id] = {order.side, order.price, it};
+        if (order.orderType == OrderType::Limit){
+            if (order.quantity > 0){
+                asks[order.price].push_back(order);
+                auto it = prev(asks[order.price].end());
+                order_info[order.id] = {order.side, order.price, it};
+            }
         }
     }
     return trades;
