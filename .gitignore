@@ -1,3 +1,7 @@
+compile_flags.txt
+pipes.pdf
+# bots/*.txt
+
 # Prerequisites
 *.d
 

@@ -10,6 +10,23 @@ std::optional<int64_t> OrderBook::best_ask() const {
     return asks.begin()->first;
 }
 
+std::array<std::optional<std::pair<int64_t, uint64_t>>, 3> OrderBook::best3orders(Side side) const {
+    // return price, qty of 3 best orders in array of optional pairs
+    std::array<std::optional<std::pair<int64_t, uint64_t>>, 3> best3{};
+    auto fill = [&](const auto& levels) {
+        std::size_t i = 0;
+        for (const auto& [price, orders] : levels) {
+            uint64_t total_qty = 0;
+            for (const auto& order : orders) total_qty += order.quantity;
+            best3[i++] = std::make_pair(price, total_qty);
+            if (i == best3.size()) break;
+        }
+    };
+    if (side == Side::Buy) fill(bids);
+    else fill(asks);
+    return best3;
+}
+
 std::optional<int64_t> OrderBook::spread() const {
     auto bestBid = best_bid();
     auto bestAsk = best_ask();
@@ -19,125 +36,100 @@ std::optional<int64_t> OrderBook::spread() const {
     return std::nullopt;
 }
 
-std::vector<Trade> OrderBook::add_order(Order& order){
-    if (order.price < 0 || (order.orderType != OrderType::Market && order.price == 0) || order.quantity == 0 ||
-        order_info.count(order.id)) return {};
-    // std::map<int64_t, std::list<Order>>& opposite = (order.side == Side::Buy ? asks : bids);
-    std::vector<Trade> trades; 
-    if (order.side == Side::Buy){
-        bool isAvailable_FOK = false;
-        bool isFOK = false;
-        if (order.orderType == OrderType::FOK){
-            isFOK = true;
-            uint64_t available{0};
-            for (auto it = asks.begin(); it != asks.end(); it = next(it, 1)){
-                if (it->first > order.price || available >= order.quantity) break;
-                for (Order ord : it->second){
-                    available += ord.quantity;
-                }
-            }
-            if (available >= order.quantity) isAvailable_FOK = true;
-        }
-        while (order.quantity > 0 && best_ask().has_value()){
-            if (isFOK && !isAvailable_FOK) break;
-            if (order.orderType == OrderType::Limit || order.orderType == OrderType::IOC){
-                if (*best_ask() > order.price) break;
-            }
-            Order& seller = (asks.begin()->second).front();
-            uint64_t trade_quantity = std::min(order.quantity, seller.quantity);
-            order.quantity -= trade_quantity;
-            seller.quantity -= trade_quantity;
-            trades.push_back({order.id, seller.id, seller.price, trade_quantity, order.timestamp});
-            if (seller.quantity == 0){
-                order_info.erase(seller.id);
-                (asks.begin()->second).erase((asks.begin()->second).begin());
-                if ((asks.begin()->second).empty()){
-                    asks.erase(asks.begin());
-                }
+template<typename T>
+std::vector<Trade> OrderBook::execute_order(Order&order, std::map<int64_t, std::list<Order>, T>& opposite_map) {
+    std::vector<Trade> trades;
+
+    if (order.orderType == OrderType::FOK){
+        uint64_t available{0}; // lowk cringe
+        for (auto it = opposite_map.begin(); it != opposite_map.end(); it = next(it, 1)){
+            if (T{}(order.price, it->first) || available >= order.quantity) break;
+            for (Order& ord : it->second){
+                available += ord.quantity;
             }
         }
-        if (order.orderType == OrderType::Limit){
-            if (order.quantity > 0){
-                bids[order.price].push_back(order);
-                auto it = prev(bids[order.price].end());
-                order_info[order.id] = {order.side, order.price, it};
-            }
-        }
+        if (available < order.quantity) return trades;
     }
-    else{
-        bool isAvailable_FOK = false;
-        bool isFOK = false;
-        if (order.orderType == OrderType::FOK){
-            isFOK = true;
-            uint64_t available{0};
-            for (auto it = bids.begin(); it != bids.end(); it = next(it, 1)){
-                if (it->first < order.price || available >= order.quantity) break;
-                for (Order ord : it->second){
-                    available += ord.quantity;
-                }
-            }
-            if (available >= order.quantity) isAvailable_FOK = true;
-        }
-        while (order.quantity > 0 && best_bid().has_value()){
-            if (isFOK && !isAvailable_FOK) break;
-            if (order.orderType == OrderType::Limit || order.orderType == OrderType::IOC){
-                if (*best_bid() < order.price) break;
-            }
-            Order& buyer = (bids.begin()->second).front();
-            uint64_t trade_quantity = std::min(order.quantity, buyer.quantity);
-            order.quantity -= trade_quantity;
-            buyer.quantity -= trade_quantity;
-            trades.push_back({buyer.id, order.id, buyer.price, trade_quantity, order.timestamp});
-            if (buyer.quantity == 0){
-                order_info.erase(buyer.id);
-                (bids.begin()->second).erase((bids.begin()->second).begin());
-                if ((bids.begin()->second).empty()){
-                    bids.erase(bids.begin());
-                }
-            }
-        }
-        if (order.orderType == OrderType::Limit){
-            if (order.quantity > 0){
-                asks[order.price].push_back(order);
-                auto it = prev(asks[order.price].end());
-                order_info[order.id] = {order.side, order.price, it};
+
+    while (order.quantity > 0 && !opposite_map.empty() &&
+        ((order.orderType == OrderType::Market) ||
+         (T{}(opposite_map.begin()->first, order.price)|| (opposite_map.begin()->first == order.price)))) {
+
+        Order& opp_order = (opposite_map.begin()->second).front();
+        uint64_t trade_quantity = std::min(order.quantity, opp_order.quantity);
+        order.quantity -= trade_quantity;
+
+        trades.emplace_back((order.side == Side::Buy? order.id : opp_order.id),
+                            (order.side == Side::Sell? order.id : opp_order.id),
+                            opp_order.price, trade_quantity, order.timestamp);
+
+        opp_order.quantity -= trade_quantity;
+        if (opp_order.quantity == 0) {
+            order_info.erase(opp_order.id);
+            auto best_opp_list = &(opposite_map.begin()->second);
+            best_opp_list->erase(best_opp_list->begin());
+            if (best_opp_list->empty()) {
+                opposite_map.erase(opposite_map.begin());
             }
         }
     }
     return trades;
 }
 
+std::vector<Trade> OrderBook::add_order(Order& order){
+    if (order.price < 0 || (order.orderType != OrderType::Market && order.price == 0) || order.quantity == 0 ||
+        order_info.count(order.id)) return {};
+    // std::map<int64_t, std::list<Order>>& opposite = (order.side == Side::Buy ? asks : bids);
+    auto trades = (order.side == Side::Buy? execute_order(order, asks) : execute_order(order, bids));
+
+    if (order.orderType == OrderType::Limit) {
+        if (order.quantity > 0) {
+            auto order_lst = (order.side == Side::Buy? &bids[order.price] : &asks[order.price]);
+            order_lst->push_back(order);
+            auto it = prev(order_lst->end());
+            order_info[order.id] = {order.side, order.price, it};
+        }
+    }
+    return trades;
+}
+
+orderLocation* OrderBook::get_orderLocation(uint64_t order_id) {
+    auto it = order_info.find(order_id);
+    return (it != order_info.end()) ? &(it->second) : nullptr;
+}
+
 bool OrderBook::cancel_order(uint64_t order_id){
-    if (!order_info.count(order_id)) return false;
-    orderLocation order_location = order_info[order_id];
-    auto it = order_location.it;
-    if (order_location.side == Side::Buy){
-        bids[order_location.price].erase(it);
-        if (bids[order_location.price].empty()){
-            bids.erase(order_location.price);
+    orderLocation* order_location = get_orderLocation(order_id);
+    if (!order_location) return false;
+
+    auto it = order_location->it;
+    if (order_location->side == Side::Buy){
+        bids[order_location->price].erase(it);
+        if (bids[order_location->price].empty()){
+            bids.erase(order_location->price);
         }
     }
     else{
-        asks[order_location.price].erase(it);
-        if (asks[order_location.price].empty()){
-            asks.erase(order_location.price);
+        asks[order_location->price].erase(it);
+        if (asks[order_location->price].empty()){
+            asks.erase(order_location->price);
         }
     }
     order_info.erase(order_id);
     return true;
 }
 
-std::optional<std::vector<Trade>> OrderBook::modify_order(uint64_t order_id, int64_t new_price, uint64_t new_quantity, uint64_t timestamp){
-    if (!order_info.count(order_id) || new_price <= 0){
-        return std::nullopt;
-    }
+std::vector<Trade> OrderBook::modify_order(uint64_t order_id, int64_t new_price, uint64_t new_quantity, uint64_t timestamp){
     if (new_quantity == 0){
         cancel_order(order_id);
         return std::vector<Trade>{};
     }
-    auto it = order_info[order_id].it;
+    orderLocation* order_location = get_orderLocation(order_id);
+    if (!order_location || new_price <= 0) return std::vector<Trade>{};
+
+    auto it = order_location->it;
     if (new_price != it->price || new_quantity > it->quantity){
-        Order new_order = {order_id, timestamp, it->symbol, it->side, new_price, new_quantity, it->orderType};
+        Order new_order = {order_id, timestamp, it->side, new_price, new_quantity, it->orderType};
         cancel_order(order_id);
         return add_order(new_order);
     }

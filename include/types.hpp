@@ -16,7 +16,6 @@ enum class OrderType{
 struct Order{
     uint64_t id;
     uint64_t timestamp;
-    std::string symbol;
     Side side;
     int64_t price;
     uint64_t quantity;
